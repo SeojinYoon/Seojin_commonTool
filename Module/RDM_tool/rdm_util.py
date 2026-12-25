@@ -1,7 +1,5 @@
 
-import os
-import sys
-import cupy as cp
+import os, sys
 import numpy as np
 import matplotlib.pylab as plt
 from rsatoolbox.rdm import concat, RDMs
@@ -110,6 +108,22 @@ def make_2dRDM_from_1dRDM(triangle_1d, mat_dim):
     
     return matrix
 
+def make_1dRDM_from_2dRDM(matrix):
+    """
+    make 1d triangle values from 2d rdm
+    
+    :param matrix: symmetric square matrix(array - 2d)
+    
+    return list(1d)
+    """
+    matrix = np.asarray(matrix)
+    mat_dim = matrix.shape[0]
+    
+    upper_triangle_indexes = np.triu_indices(mat_dim, 1)
+    triangle_1d = matrix[upper_triangle_indexes].tolist()
+    
+    return triangle_1d
+    
 class RDM_model:
     """
     This class's purpose is managing RDM model
@@ -500,6 +514,8 @@ def calc_rdm_crossnobis_subSession(betas: np.ndarray,
     
     return: RDMs
     """
+    import cupy as cp
+    
     uq_conditions = np.array(list(dict.fromkeys(conditions)))
     uq_sessions = np.array(list(dict.fromkeys(sessions)))
     uq_subSessions = np.array(list(dict.fromkeys(subSessions)))

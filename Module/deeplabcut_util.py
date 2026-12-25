@@ -6,6 +6,10 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from ipywidgets import interact, IntSlider
 from mpl_toolkits.mplot3d import Axes3D
+from typing import (
+    Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+)
+from df_util import search_column_index, get_column_keywords
 
 # Functions
 def dynamic_marker_pos(video_path: str, 
@@ -54,8 +58,63 @@ def dynamic_marker_pos(video_path: str,
         axis.set_title(f"Frame {step_i}")
         plt.show()
 
-def load_dlc_h5(path):
-    df = pd.read_hdf(path)
-    df = df.droplevel(0, axis=1)
-    return df
+def get_dlc(dlc_path: str,
+            frame_i: int,
+            landmarks: Sequence[str] = ("SU", "SR", "SD", "SL")) -> np.ndarray:
+    """
+    Extract 2D marker coordinates for specified spheres at a single frame from a DLC file.
+
+    :param dlc_path: Path to the DLC HDF5 file
+    :param frame_i: Frame index to read
+    :param landmarks: Sequence of landmark column names
+    
+    :return: Array of 2D marker coordinates with shape (M, 2)
+    """
+    dlc_xs_df, dlc_ys_df, _ = get_markers_from_data(dlc_path)
+    img_marker_pts = [ [ dlc_xs_df.iloc[frame_i][name], dlc_ys_df.iloc[frame_i][name] ]
+                       for name in landmarks ]
+    return np.array(img_marker_pts, dtype=np.float64)
+
+def get_markers_from_data(dlc_result_path):
+    """
+    get marker trajectory datas from hdf5
+    
+    (convert csv data file to dataframe)
+    
+    :param dlc_result_path:
+
+    ex) /mnt/sdb2/DeepDraw/Projects/20220801_DP02_mri/Camera1/Video_cut/cut_0_cam_1_run_1DLC_resnet50_20220801_DP02_mriAug22shuffle1_60000.h5
+
+    return
+        dlc_marker_trajectories: numpy.array(n_time, n_markers, n_coords)
+        dlc_marker_likelihoods: numpy.array(n_time, n_markers, 1)
+    """
+    ''' '''
+    
+    # Load data
+    trajectories_withLikelihood = pd.read_hdf(dlc_result_path)
+    scorer = trajectories_withLikelihood.columns[0][0]
+    n_time, n_dim = trajectories_withLikelihood.shape
+
+    # Filtering
+    likelihood_column_indexes = search_column_index(trajectories_withLikelihood, [scorer, "", "likelihood"])
+    x_trj_column_indexes = search_column_index(trajectories_withLikelihood, [scorer, "", "x"])
+    y_trj_column_indexes = search_column_index(trajectories_withLikelihood, [scorer, "", "y"])
+
+    # Filtered data
+    dlc_xs_df = trajectories_withLikelihood.iloc[:, x_trj_column_indexes]
+    dlc_ys_df = trajectories_withLikelihood.iloc[:, y_trj_column_indexes]
+    dlc_likelihoods_df = trajectories_withLikelihood.iloc[:, likelihood_column_indexes]
+    
+    # Rename - columns
+    bodyparts = dlc_xs_df.columns.get_level_values(level = "bodyparts")
+    dlc_xs_df.columns = bodyparts
+    dlc_ys_df.columns = bodyparts
+    dlc_likelihoods_df.columns = bodyparts
+
+    dlc_xs_df.insert(0, "Frame_i", np.arange(n_time))
+    dlc_ys_df.insert(0, "Frame_i", np.arange(n_time))
+    dlc_likelihoods_df.insert(0, "Frame_i", np.arange(n_time))
+    
+    return dlc_xs_df, dlc_ys_df, dlc_likelihoods_df
     

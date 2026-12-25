@@ -8,14 +8,29 @@ import xml.etree.ElementTree as ET
 import ipywidgets as widgets
 from scipy.spatial.transform import Rotation
 from IPython.display import display, clear_output
-if shutil.which("nvidia-smi") is not None:
-    os.environ["MUJOCO_GL"] = "egl"
-import mujoco
+from scipy.spatial.transform import Rotation as R
+from typing import Sequence
 
 # Custom Libraries
 from sj_array import reorient_ACS_array
 from XML.xml_util import parse_xml_with_includes
 
+# Pose
+def euler_to_quat(euler_local: Sequence[float],
+                      R0: R = R.from_quat([ 0.0, 0.0, 1.0, 0.0 ])) -> np.ndarray:
+    """
+    Compute MuJoCo quaternion [w, x, y, z] from local Euler angles [r_x, r_y, r_z] in degrees.
+
+    :param euler_local: Local Euler angles [r_x, r_y, r_z] in degrees
+    :param R0: Base cam orientation rotation
+    
+    :return: Quaternion array in [w, x, y, z] order
+    """
+    r_local = R.from_euler("xyz", euler_local, degrees=True)
+    r_total = R0 * r_local
+    q = r_total.as_quat()
+    return np.array([ q[3], q[0], q[1], q[2] ])
+    
 # KeyFrame
 def extract_keyframe_qpos(xml_path, key_name = "default-pose"):
     root = ET.parse(xml_path).getroot()
@@ -2327,6 +2342,69 @@ def proj_camera_from_render(model: mujoco.MjModel,
     df.insert(0, "site_name", site_names)
 
     return df
+
+def proj_camera_from_objects(model: mujoco.MjModel,
+                             data: mujoco.MjData,
+                             cam_id: int,
+                             img_width: int,
+                             img_height: int,
+                             site_names: list = None,
+                             body_names: list = None) -> pd.DataFrame:
+    """Project 3D world coordinates of sites and body origins directly onto 2D image coordinates.
+
+    :param model: MuJoCo model instance (MjModel).
+    :param data: MuJoCo data instance (MjData) containing current kinematic states.
+    :param cam_id: Integer identifier of the target camera.
+    :param img_width: Rendered image width in pixels.
+    :param img_height: Rendered image height in pixels.
+    :param site_names: List of site names to track.
+    :param body_names: List of body names to track.
+    :return: pd.DataFrame with columns ['name', 'type', 'X', 'Y'].
+    """
+    site_names = site_names or []
+    body_names = body_names or []
+
+    names = []
+    types = []
+    coords_3d = []
+
+    # 1. Collect 3D world positions of sites
+    for s_name in site_names:
+        names.append(s_name)
+        types.append("site")
+        s_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, s_name)
+        if s_id != -1:
+            coords_3d.append(data.site_xpos[s_id])
+        else:
+            coords_3d.append([np.nan, np.nan, np.nan])
+
+    # 2. Collect 3D world positions of body origins (frame positions)
+    for b_name in body_names:
+        names.append(b_name)
+        types.append("body")
+        b_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, b_name)
+        if b_id != -1:
+            coords_3d.append(data.xpos[b_id])
+        else:
+            coords_3d.append([np.nan, np.nan, np.nan])
+
+    # Return empty DataFrame if no objects are specified
+    if not coords_3d:
+        return pd.DataFrame(columns=["name", "type", "X", "Y"])
+
+    # 3. Project 3D points in a single vectorized call
+    pos_array = np.array(coords_3d)
+    uv = proj_camera(model, data, cam_id, img_width, img_height, pos_array)
+
+    # 4. Construct DataFrame preserving out-of-bounds coordinates
+    return pd.DataFrame(
+        {
+            "name": names,
+            "type": types,
+            "X": uv[:, 0],
+            "Y": uv[:, 1],
+        }
+    )
 
 # Util
 def calc_local_pos(mj_model: mujoco.MjModel,

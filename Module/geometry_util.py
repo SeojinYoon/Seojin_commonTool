@@ -1,3 +1,4 @@
+import trimesh, cv2
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, Set
@@ -5,7 +6,9 @@ import networkx as nx
 from shapely.geometry import Polygon, Point, MultiPoint
 import shapely.prepared
 import numpy as np
-import trimesh
+from scipy.optimize import (
+    minimize, minimize_scalar, least_squares
+)
 
 class Plane:
     def __init__(self, origin, normal):
@@ -851,3 +854,92 @@ def cylindrical_uv_parameterization(
         uv[idx] = [sol_u[i_free], sol_v[i_free]]
         
     return uv
+    
+# ----------------------------------------------------------------------
+# Ellipse
+# ----------------------------------------------------------------------
+
+def sampson_residuals(params: Sequence[float],
+                      points: np.ndarray) -> np.ndarray:
+    """
+    Compute Sampson distance residuals from 2D points to an oriented ellipse.
+
+    Uses the first-order geometric distance approximation f / ||grad f||
+    for the implicit ellipse equation (xr / a)^2 + (yr / b)^2 - 1 = 0.
+
+    :param params: Ellipse parameters (cx, cy, a, b, theta) where theta is in radians
+    :param points: 2D point coordinates of shape (N, 2)
+
+    :return: Signed Sampson distance residuals of shape (N,)
+    """
+    cx, cy, a, b, theta = params
+    cos_t, sin_t = np.cos(theta), np.sin(theta)
+    dx, dy = points[:, 0] - cx, points[:, 1] - cy
+
+    # Transform points into ellipse-aligned local frame
+    xr = cos_t * dx + sin_t * dy
+    yr = -sin_t * dx + cos_t * dy
+
+    # Algebraic residual f and gradient magnitude ||grad f|| for Sampson approximation
+    f = (xr / a) ** 2 + (yr / b) ** 2 - 1.0
+    grad_norm = np.hypot(2.0 * xr / (a ** 2), 2.0 * yr / (b ** 2)) + 1e-8
+    return f / grad_norm
+
+def fit_ellipse(pts: np.ndarray,
+                min_major_radius: float = 1.0,
+                ratio_bounds: Tuple[float, float] = (0.1, 1.0)) -> Tuple[float, float, float, float, float]:
+    """
+    Fit an oriented ellipse using bounded non-linear least-squares with Sampson distance.
+
+    :param pts: 2D contour/rim coordinates of shape (N, 2)
+    :param min_major_radius: Lower bound for the semi-major radius
+    :param ratio_bounds: (min_ratio, max_ratio) bounds for minor_radius / major_radius
+
+    :return: (cx, cy, major_radius, minor_radius, angle_deg)
+    """
+    pts = np.asarray(pts, dtype=np.float64)
+
+    # 1. Initial estimate via OpenCV
+    (init_cx, init_cy), (d1, d2), init_angle_deg = cv2.fitEllipse(pts.astype(np.float32))
+    init_major, init_minor = max(d1, d2) / 2.0, min(d1, d2) / 2.0
+    if d1 < d2:
+        init_angle_deg = (init_angle_deg + 90.0) % 180.0
+    init_theta = np.deg2rad(init_angle_deg)
+
+    # 2. Setup per-parameter (init, lower, upper) specs
+    lower_major = float(min_major_radius)
+    lower_r, upper_r = map(float, ratio_bounds)
+    init_major = max(init_major, lower_major + 1e-2)
+    init_ratio = float(np.clip(init_minor / init_major, lower_r + 1e-4, upper_r - 1e-4))
+
+    def residuals(params: Sequence[float],
+                  points: np.ndarray) -> np.ndarray:
+        cx, cy, major_radius, ratio, theta = params
+        return sampson_residuals((cx, cy, major_radius, major_radius * ratio, theta), points)
+
+    param_specs = { "cx"           : (init_cx,    -np.inf,     np.inf),
+                    "cy"           : (init_cy,    -np.inf,     np.inf),
+                    "major_radius" : (init_major, lower_major, np.inf),
+                    "ratio"        : (init_ratio, lower_r,     upper_r),
+                    "theta"        : (init_theta, -np.inf,     np.inf) }
+
+    # 3. Bounded robust optimization
+    x0, lb, ub = zip(*param_specs.values())
+    res = least_squares(residuals,
+                        x0=x0,
+                        bounds=(lb, ub),
+                        args=(pts,),
+                        loss="soft_l1",
+                        f_scale=1.0,
+                        max_nfev=300)
+
+    cx, cy, major_radius, ratio, theta = res.x
+    minor_radius = major_radius * ratio
+
+    # 4. Enforce major_radius >= minor_radius convention
+    if major_radius < minor_radius:
+        major_radius, minor_radius = minor_radius, major_radius
+        theta += np.pi / 2.0
+
+    return cx, cy, major_radius, minor_radius, float(np.rad2deg(theta) % 180.0)
+

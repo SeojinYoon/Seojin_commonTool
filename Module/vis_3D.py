@@ -511,7 +511,7 @@ class Plotter3D:
             step = dict(
                 method="restyle",
                 args=["visible", visibility_mask],
-                label=f"Frame {frame_i}"
+                label=f"{frame_i}"
             )
             steps.append(step)
 

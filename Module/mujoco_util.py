@@ -2153,18 +2153,17 @@ def get_mesh(mj_model: mujoco.MjModel,
 # Camera
 def get_intrinsic_matrix(mj_model: mujoco.MjModel, 
                          cam_id: int, 
-                         width: int, 
-                         height: int) -> np.ndarray:
+                         img_resolution: tuple[int, int]) -> np.ndarray:
     """
     Compute the standard camera intrinsic matrix (K).
 
     :param mj_model: mujoco.MjModel instance
     :param cam_id: int, target camera ID
-    :param width: int, rendering image width in pixels
-    :param height: int, rendering image height in pixels
+    :param img_resolution: tuple[int, int], rendering image resolution (width, height) in pixels
   
     :return: numpy.ndarray, 3x3 intrinsic matrix K
     """
+    width, height = img_resolution
     # Check if calibrated camera intrinsics (fx, fy) are stored in the model
     if hasattr(mj_model, 'cam_intrinsic') and mj_model.cam_intrinsic[cam_id, 0] > 0:
         fx = mj_model.cam_intrinsic[cam_id, 0]
@@ -2214,8 +2213,7 @@ def get_extrinsic_matrix(mj_data: mujoco.MjData,
 def proj_camera(model: mujoco.MjModel, 
                 data: mujoco.MjData, 
                 cam_id: int, 
-                img_width: int, 
-                img_height: int, 
+                img_resolution: tuple[int, int], 
                 pos_array: np.ndarray):
     """
     Project 3D world coordinates onto 2D image pixel coordinates using a pinhole camera model.
@@ -2223,14 +2221,13 @@ def proj_camera(model: mujoco.MjModel,
     :param model: MuJoCo model instance (mjModel).
     :param data: MuJoCo data instance (mjData) containing current kinematic states.
     :param cam_id: Integer identifier of the target camera.
-    :param img_width: Rendered image width in pixels.
-    :param img_height: Rendered image height in pixels.
+    :param img_resolution: Rendered image resolution (img_width, img_height) in pixels.
     :param pos_array: Array of 3D points in world coordinates with shape (N, 3).
     :return: uv: Array of 2D pixel coordinates (u, v) with shape (N, 2). Points
                  behind the camera are filled with np.nan.
     """
     # Compute intrinsic and extrinsic matrices
-    K = get_intrinsic_matrix(model, cam_id, img_width, img_height)
+    K = get_intrinsic_matrix(model, cam_id, img_resolution)
     c2w = get_extrinsic_matrix(data, cam_id)
 
     # Transform World Coordinates to Camera Coordinates
@@ -2346,8 +2343,7 @@ def proj_camera_from_render(model: mujoco.MjModel,
 def proj_camera_from_objects(model: mujoco.MjModel,
                              data: mujoco.MjData,
                              cam_id: int,
-                             img_width: int,
-                             img_height: int,
+                             img_resolution: tuple[int, int],
                              site_names: list = None,
                              body_names: list = None) -> pd.DataFrame:
     """Project 3D world coordinates of sites and body origins directly onto 2D image coordinates.
@@ -2355,8 +2351,7 @@ def proj_camera_from_objects(model: mujoco.MjModel,
     :param model: MuJoCo model instance (MjModel).
     :param data: MuJoCo data instance (MjData) containing current kinematic states.
     :param cam_id: Integer identifier of the target camera.
-    :param img_width: Rendered image width in pixels.
-    :param img_height: Rendered image height in pixels.
+    :param img_resolution: Rendered image resolution (img_width, img_height) in pixels.
     :param site_names: List of site names to track.
     :param body_names: List of body names to track.
     :return: pd.DataFrame with columns ['name', 'type', 'X', 'Y'].
@@ -2394,7 +2389,7 @@ def proj_camera_from_objects(model: mujoco.MjModel,
 
     # 3. Project 3D points in a single vectorized call
     pos_array = np.array(coords_3d)
-    uv = proj_camera(model, data, cam_id, img_width, img_height, pos_array)
+    uv = proj_camera(model, data, cam_id, img_resolution, pos_array)
 
     # 4. Construct DataFrame preserving out-of-bounds coordinates
     return pd.DataFrame(

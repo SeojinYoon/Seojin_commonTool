@@ -237,96 +237,167 @@ def estimate_intrinsics(obj_pts: np.ndarray,
     print(f"Estimated focal length fx: {f_est:.2f} px, fy: {f_est * par:.2f} px (PAR: {par:.4f}, Final reprojection error: {res.fun:.3f} px)")
     return K
 
-def estimate_intrinsics_multiframe(obj_points_list: Sequence[np.ndarray],
-                                   img_points_list: Sequence[np.ndarray],
-                                   img_height: int,
-                                   img_width: int,
-                                   bounds: Tuple[float, float] = (600, 1800),
-                                   par: float = 1.0,
-                                   return_error: bool = False,
-                                   verbose: bool = True) -> Union[np.ndarray, Tuple[np.ndarray, float]]:
-    """
-    Estimate optimal focal length fx (with fy = fx * par) across multiple views.
-
-    :param obj_points_list: List of 3D object point arrays per view
-    :param img_points_list: List of corresponding 2D image point arrays per view
-    :param img_height: Image height in pixels
-    :param img_width: Image width in pixels
-    :param bounds: Lower and upper search bounds for fx in pixels
-    :param par: Pixel aspect ratio (px / py = fy / fx)
-    :param return_error: If True, return (K, mean_reproj_error)
-    :param verbose: If True, print opt summary
-    :return: Estimated 3x3 intrinsic matrix K (or (K, error) when return_error is True)
-    :raises ValueError: If obj_points_list is empty
-    """
-    cx, cy = img_width / 2.0, img_height / 2.0
-    num_views = len(obj_points_list)
-    if num_views == 0:
-        raise ValueError("No valid frame data provided.")
-
-    formatted_views = [ (np.ascontiguousarray(obj_p, dtype=np.float64).reshape(-1, 3),
-                         np.ascontiguousarray(img_p, dtype=np.float64).reshape(-1, 2))
-                        for obj_p, img_p in zip(obj_points_list, img_points_list) ]
-
-    def total_reproj_loss(f_cur: float) -> float:
-        K_cur = np.array([ [ f_cur, 0.0,         cx  ],
-                           [ 0.0,   f_cur * par, cy  ],
-                           [ 0.0,   0.0,         1.0 ] ], dtype=np.float64)
-        errors = []
-        for obj_3d, img_2d in formatted_views:
-            ret, r_tmp, t_tmp = cv2.solvePnP(obj_3d, img_2d, K_cur, None, flags=cv2.SOLVEPNP_IPPE)
-            if not ret:
-                errors.append(100.0)
-                continue
-            proj, _ = cv2.projectPoints(obj_3d, r_tmp, t_tmp, K_cur, None)
-            errors.append(float(np.mean(np.linalg.norm(img_2d - proj.reshape(-1, 2), axis=1))))
-        return float(np.mean(errors))
-
-    if abs(bounds[1] - bounds[0]) < 1e-6:
-        f_est = float(bounds[0])
-        best_err = total_reproj_loss(f_est)
-    else:
-        res = minimize_scalar(total_reproj_loss, bounds=bounds, method="bounded")
-        f_est = float(res.x)
-        best_err = float(res.fun)
-
-    K = np.array([ [ f_est, 0.0,         cx  ],
-                   [ 0.0,   f_est * par, cy  ],
-                   [ 0.0,   0.0,         1.0 ] ], dtype=np.float64)
-
-    if verbose:
-        print(f"[{num_views} views opt] Estimated fx: {f_est:.2f} px, fy: {f_est * par:.2f} px (PAR: {par:.4f}, Mean Reproj Error: {best_err:.3f} px)")
-    return (K, best_err) if return_error else K
-
-def calc_focal_length(sensor_width: float,
-                      sensor_height: float,
-                      img_width: int,
-                      img_height: int,
+def calc_focal_length(sensor_size: Tuple[float, float],
+                      img_resolution: Tuple[int, int],
                       f_est: float) -> Dict[str, float]:
     """
     Derive hardware-consistent fx, fy, and horizontal/vertical FOV from sensor dimensions.
 
-    :param sensor_width: Physical sensor width in mm
-    :param sensor_height: Physical sensor height in mm
-    :param img_width: Image width in pixels
-    :param img_height: Image height in pixels
-    :param f_est: Estimated horizontal focal length fx in pixels
-    :return: Dictionary containing fx, fy, fov_x, and fov_y
+    :param sensor_size: Physical sensor width and height in mm as (width, height).
+    :param img_resolution: Image resolution in pixels as (width, height).
+    :param f_est: Estimated horizontal focal length fx in pixels.
+    
+    :return: Dictionary containing fx, fy, fov_x, and fov_y.
     """
+    sensor_width, sensor_height = sensor_size
+    img_width, img_height = img_resolution
+
     px = sensor_width / img_width
     py = sensor_height / img_height
     par = px / py
 
-    fx_init = f_est
-    fy_init = f_est * par
+    fx = float(f_est)
+    fy = fx * par
 
-    fov_x = float(2.0 * np.arctan(img_width / (2.0 * fx_init)) * (180.0 / np.pi))
-    fov_y = float(2.0 * np.arctan(img_height / (2.0 * fy_init)) * (180.0 / np.pi))
+    fov_x = float(np.degrees(2.0 * np.arctan(img_width / (2.0 * fx))))
+    fov_y = float(np.degrees(2.0 * np.arctan(img_height / (2.0 * fy))))
 
-    print(f"Hardware-derived Initial Intrinsics: fx={fx_init:.2f}px, fy={fy_init:.2f}px (Sensor PAR: {par:.4f})")
-    print(f"H-FOV: {fov_x:.2f}°, V-FOV: {fov_y:.2f}°")
-    return { "fx" : fx_init,
-             "fov_x" : fov_x,
-             "fy" : fy_init,
-             "fov_y" : fov_y }
+    return {
+        "fx": fx,
+        "fy": fy,
+        "fov_x": fov_x,
+        "fov_y": fov_y,
+    }
 
+class IntrinsicEstimator:
+    """
+    Estimate optimal camera focal length fx (with fy = fx * par) across multiple views
+    by minimizing the mean 2D reprojection error via bounded scalar optimization.
+    """
+    
+    INVALID_LOSS = 1e9
+
+    def __init__(self,
+                 img_resolution: Tuple[int, int],
+                 bounds: Tuple[float, float] = (600.0, 1800.0),
+                 par: float = 1.0,
+                 pnp_flag: int = cv2.SOLVEPNP_IPPE):
+        """
+        :param img_resolution: Image resolution in pixels as (width, height).
+        :param bounds: Lower and upper search bounds for focal length fx in pixels.
+        :param par: Pixel aspect ratio (fy / fx). Defaults to 1.0 (square pixels).
+        :param pnp_flag: OpenCV solvePnP algorithm flag. Defaults to cv2.SOLVEPNP_IPPE (for planar 3D points).
+        """
+        img_width, img_height = img_resolution
+        self.cx = img_width / 2.0
+        self.cy = img_height / 2.0
+        self.bounds = bounds
+        self.par = par
+        self.pnp_flag = pnp_flag
+
+    def _build_K(self, fx: float) -> np.ndarray:
+        """
+        Construct the 3x3 camera intrinsic matrix K for a given focal length fx.
+
+        :param fx: Focal length along the x-axis in pixels.
+        
+        :return: 3x3 camera intrinsic matrix K (dtype: float64).
+        """
+        return np.array(
+            [[fx,  0.0,           self.cx],
+             [0.0, fx * self.par, self.cy],
+             [0.0, 0.0,           1.0]],
+            dtype=np.float64,
+        )
+
+    def _prepare_views(self,
+                       pose_3Ds: Sequence[np.ndarray],
+                       pose_2Ds: Sequence[np.ndarray]) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Convert per-view 3D/2D point arrays into contiguous float64 arrays compatible with OpenCV.
+
+        :param pose_3Ds: Sequence of 3D point arrays per view, shape: (#frames, #spheres, 3).
+        :param pose_2Ds: Sequence of 2D point arrays per view, shape: (#frames, #spheres, 2).
+        
+        :return: List of (obj_3d, obj_2d) tuples reshaped to (#frames * #spheres, 3) and (#frames * #spheres, 2).
+        """
+        return [
+            (
+                np.ascontiguousarray(obj_p, dtype=np.float64).reshape(-1, 3),
+                np.ascontiguousarray(img_p, dtype=np.float64).reshape(-1, 2),
+            )
+            for obj_p, img_p in zip(pose_3Ds, pose_2Ds)
+        ]
+
+    def _reproj_error(self,
+                      view: Tuple[np.ndarray, np.ndarray],
+                      K: np.ndarray) -> Union[float, None]:
+        """
+        Compute mean 2D reprojection error (in pixels) for a single view.
+
+        :param view: Tuple of (obj_3d, obj_2d) arrays with shapes (N, 3) and (N, 2).
+        :param K: 3x3 camera intrinsic matrix to evaluate.
+        
+        :return: Mean Euclidean reprojection error in pixels, or None if solvePnP fails.
+        """
+        obj_3d, obj_2d = view
+        ok, rvec, tvec = cv2.solvePnP(obj_3d, obj_2d, K, None, flags=self.pnp_flag)
+        if not ok:
+            return None
+
+        proj, _ = cv2.projectPoints(obj_3d, rvec, tvec, K, None)  # shape: (#frames * #spheres, 1, 2)
+        proj_2d = proj.reshape(-1, 2)  # shape: (#frames * #spheres, 2)
+        pixel_errors = np.linalg.norm(obj_2d - proj_2d, axis=1)  # reprojection error, shape: (#frames * #spheres,)
+        return float(np.mean(pixel_errors))
+
+    def _reproj_errors(self,
+                       f_cur: float,
+                       views: Sequence[Tuple[np.ndarray, np.ndarray]]) -> float:
+        """
+        Objective function computing the mean reprojection error across all views for a candidate fx.
+
+        :param f_cur: Candidate focal length fx in pixels.
+        :param views: Preprocessed sequence of (obj_3d, obj_2d) tuples.
+        
+        :return: Mean reprojection error across all views in pixels, or INVALID_LOSS if any view fails.
+        """
+        K_cur = self._build_K(f_cur)
+        errors = []
+
+        for view in views:
+            err = self._reproj_error(view, K_cur)
+            if err is None:
+                return self.INVALID_LOSS
+            errors.append(err)
+
+        return float(np.mean(errors))
+
+    def estimate(self,
+                 pose_3Ds: Sequence[np.ndarray],
+                 pose_2Ds: Sequence[np.ndarray]) -> Tuple[np.ndarray, float]:
+        """
+        Estimate the optimal intrinsic matrix K and corresponding mean reprojection error.
+
+        :param pose_3Ds: Sequence of 3D object point arrays per view, shape: (#frames, #spheres, 3).
+        :param pose_2Ds: Sequence of 2D image point arrays per view, shape: (#frames, #spheres, 2).
+        
+        :return: Tuple of (estimated 3x3 intrinsic matrix K, mean reprojection error in pixels).
+        """
+        if len(pose_3Ds) == 0 or len(pose_3Ds) != len(pose_2Ds):
+            raise ValueError("pose_3Ds and pose_2Ds must be non-empty and have the same length.")
+
+        views = self._prepare_views(pose_3Ds, pose_2Ds)
+
+        res = minimize_scalar(lambda f: self._reproj_errors(f, views),
+                              bounds = self.bounds,
+                              method = "bounded")
+        f_est = float(res.x) # focal length
+        best_err = float(res.fun)
+
+        K = self._build_K(f_est)
+        print(
+            f"[{len(views)} views opt] Estimated fx: {f_est:.2f} px, fy: {f_est * self.par:.2f} px "
+            f"(PAR: {self.par:.4f}, Mean Reproj Error: {best_err:.3f} px)"
+        )
+        return K, best_err
+        

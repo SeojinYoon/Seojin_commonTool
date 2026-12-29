@@ -144,7 +144,7 @@ class Plotter3D:
         self.axis_titles = self._build_axis_titles()
         if line_ds_list is not None:
             if isinstance(line_ds_list, xr.Dataset):
-                line_ds_list = tablet_ds_to_line_ds_list(line_ds_list)
+                line_ds_list = [line_ds_list]
             self.line_ds_list = [self._preprocess_line(l) for l in line_ds_list]
         else:
             self.line_ds_list = []
@@ -1596,121 +1596,6 @@ def make_line_ds(points: np.ndarray,
                                     "width" : float(width),
                                     "opacity" : float(opacity),
                                     "dash" : dash })
-
-def make_tablet_ds(outer_corners: Union[np.ndarray, dict[str, Sequence[float]]],
-                   inner_corners: Optional[Union[np.ndarray, dict[str, Sequence[float]]]] = None,
-                   angle: float = 0.0,
-                   coords: Optional[Union[str, Sequence[str]]] = None,
-                   times: Sequence[Any] = (0,),
-                   attrs: Optional[dict[str, Any]] = None,
-                   *,
-                   coord_order: Optional[Union[str, Sequence[str]]] = None) -> xr.Dataset:
-    """
-    Create a standardized tablet dataset containing outer and inner corner keypoints.
-
-    Labels standard order:
-    - outer: 'outer_ur', 'outer_ul', 'outer_dl', 'outer_dr'
-    - inner: 'inner_ur', 'inner_ul', 'inner_dl', 'inner_dr'
-
-    :param outer_corners: Corner mapping ('ur'/'up right', 'ul'/'up left', 'dl'/'down left', 'dr'/'down right')
-                          or (4, 3) / (T, 4, 3) array in [ur, ul, dl, dr] order
-    :param inner_corners: Drawing area corners in the same format
-    :param angle: Tablet angle in degrees
-    :param coords: Coordinate system (e.g., "XYZ", "LAS", or ["LR", "AP", "SI"])
-    :param times: Timestamp sequence or scalar (defaults to (0,))
-    :param attrs: Additional metadata attributes
-    :param coord_order: Deprecated alias for coords
-
-    :return: Tablet dataset with '3D' variable and ('Time', 'Label', 'Coord') dims
-    """
-    def _extract_4_corners(c: Union[np.ndarray, dict[str, Sequence[float]]]) -> np.ndarray:
-        if isinstance(c, dict):
-            def _get_val(d: dict[str, Sequence[float]], keys: list[str]) -> Optional[Sequence[float]]:
-                for k in keys:
-                    if k in d and d[k] is not None:
-                        return d[k]
-                return None
-
-            ur = _get_val(c, ["ur", "up right", "outer_ur", "inner_ur"])
-            ul = _get_val(c, ["ul", "up left", "outer_ul", "inner_ul"])
-            dl = _get_val(c, ["dl", "down left", "outer_dl", "inner_dl"])
-            dr = _get_val(c, ["dr", "down right", "outer_dr", "inner_dr"])
-            pts = [ur, ul, dl, dr]
-            assert all(p is not None for p in pts), f"Missing corner in {list(c.keys())}"
-            return np.array(pts)
-        pts = np.asarray(c)
-        assert pts.shape[-2:] == (4, 3), f"Expected shape (*, 4, 3), got {pts.shape}"
-        return pts
-
-    outer_arr = _extract_4_corners(outer_corners)
-    if outer_arr.ndim == 2:
-        outer_arr = outer_arr[None, :, :]
-
-    labels = ["outer_ur", "outer_ul", "outer_dl", "outer_dr"]
-    data_list = [outer_arr]
-
-    if inner_corners is not None:
-        inner_arr = _extract_4_corners(inner_corners)
-        if inner_arr.ndim == 2:
-            inner_arr = inner_arr[None, :, :]
-        labels.extend(["inner_ur", "inner_ul", "inner_dl", "inner_dr"])
-        data_list.append(inner_arr)
-
-    combined_data = np.concatenate(data_list, axis=1)
-
-    all_attrs = { "angle" : float(angle),
-                  "data_type" : "tablet" }
-    if attrs:
-        all_attrs.update(attrs)
-
-    resolved_coords = _resolve_coord_alias(coords, "coords", { "coord_order" : coord_order }, default=("X", "Y", "Z"))
-
-    return make_labeled_ds(data=combined_data,
-                           labels=labels,
-                           times=times,
-                           coords=resolved_coords,
-                           attrs=all_attrs)
-
-def tablet_ds_to_line_ds_list(tablet_ds: xr.Dataset,
-                              outer_color: str = "black",
-                              inner_color: str = "blue",
-                              width: float = 2.0) -> list[xr.Dataset]:
-    """
-    Convert a tablet dataset into line datasets for outer and inner boundaries.
-
-    :param tablet_ds: Tablet dataset containing outer and optional inner corner labels
-    :param outer_color: Line color for outer tablet boundary
-    :param inner_color: Line color for inner drawing area boundary
-    :param width: Line width in pixels
-
-    :return: Line datasets ready for Plotter3D(line_ds_list=...)
-    """
-    coords = list(tablet_ds.Coord.to_numpy())
-    outer_loop = ["outer_ur", "outer_ul", "outer_dl", "outer_dr", "outer_ur"]
-    inner_loop = ["inner_ur", "inner_ul", "inner_dl", "inner_dr", "inner_ur"]
-
-    outer_pts = tablet_ds["3D"].sel(Label=outer_loop).to_numpy()
-    if tablet_ds.sizes.get("Time", 1) == 1:
-        outer_pts = outer_pts[0]
-
-    lines = [ make_line_ds(points=outer_pts,
-                           coords=coords,
-                           name="Tablet_outer",
-                           color=outer_color,
-                           width=width) ]
-
-    has_inner = all(k in tablet_ds.Label.values for k in ["inner_ur", "inner_ul", "inner_dl", "inner_dr"])
-    if has_inner:
-        inner_pts = tablet_ds["3D"].sel(Label=inner_loop).to_numpy()
-        if tablet_ds.sizes.get("Time", 1) == 1:
-            inner_pts = inner_pts[0]
-        lines.append(make_line_ds(points=inner_pts,
-                                  coords=coords,
-                                  name="Tablet_inner",
-                                  color=inner_color,
-                                  width=width))
-
-    return lines
 
 if __name__ == "__main__":
     # ---------------------------------------------------------
